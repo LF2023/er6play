@@ -7,7 +7,8 @@ SRC="${1:-$(dirname "$0")}"
 set -e
 if [ ! -f "$SRC/daily-er6.js" ] || [ ! -f "$SRC/host_er6.js" ] || [ ! -f "$SRC/hotspot-full-er6.sh" ] \
    || [ ! -f "$SRC/am-keysync.sh" ] || [ ! -f "$SRC/opus_helper" ] || [ ! -f "$SRC/linuxplay-daily.service" ] \
-   || [ ! -f "$SRC/linux-platform-er6.pl" ] || [ ! -f "$SRC/engine/media.js" ] || [ ! -f "$SRC/engine/run.js" ]; then
+   || [ ! -f "$SRC/linux-platform-er6.pl" ] || [ ! -f "$SRC/engine/media.js" ] || [ ! -f "$SRC/engine/run.js" ] \
+   || [ ! -f "$SRC/engine/videoFrameGate.js" ]; then
   echo "package incomplete: required files missing in $SRC"; exit 1
 fi
 if [ -e /tmp/er6-carplay.lock ]; then
@@ -24,6 +25,7 @@ mkdir -p "$BK"
 for f in /data/linuxplay/host_er6.js /data/linuxplay/hotspot-full-er6.sh /data/linuxplay/daily-er6.js \
          /data/linuxplay/am-keysync.sh /data/linuxplay/opus_helper /data/linuxplay/linux-platform-er6.pl \
          /data/carplay/app/build/engine/media.js /data/carplay/app/build/engine/run.js \
+         /data/carplay/app/build/engine/videoFrameGate.js \
          /data/carplay/app/build/engine/protocol/cpStack.js \
          /etc/systemd/system/linuxplay-daily.service; do
   [ -f "$f" ] || continue
@@ -47,9 +49,11 @@ cp "$SRC/linux-platform-er6.pl" /data/linuxplay/linux-platform-er6.pl
 chmod 755 /data/linuxplay/linux-platform-er6.pl
 chmod 644 /data/linuxplay/daily-er6.js /data/linuxplay/host_er6.js
 
-# 引擎补丁: media.js (micPacket RTP offset 修复 + 诊断日志); run.js (telephony IPC); cpStack.js (HID 日志)
+# 引擎补丁: media.js (micPacket RTP offset 修复 + 诊断日志); run.js (telephony IPC + video reconfigure);
+# cpStack.js (HID 日志); videoFrameGate.js (recover 重发 video-config)
 cp "$SRC/engine/media.js" /data/carplay/app/build/engine/media.js
 cp "$SRC/engine/run.js" /data/carplay/app/build/engine/run.js
+cp "$SRC/engine/videoFrameGate.js" /data/carplay/app/build/engine/videoFrameGate.js
 if [ -f "$SRC/engine/cpStack.js" ]; then
   cp "$SRC/engine/cpStack.js" /data/carplay/app/build/engine/protocol/cpStack.js
 fi
@@ -63,6 +67,7 @@ echo "verify:"
 md5sum /data/linuxplay/daily-er6.js /data/linuxplay/host_er6.js /data/linuxplay/hotspot-full-er6.sh \
         /data/linuxplay/am-keysync.sh /data/linuxplay/opus_helper /data/linuxplay/linux-platform-er6.pl \
         /data/carplay/app/build/engine/media.js /data/carplay/app/build/engine/run.js \
+        /data/carplay/app/build/engine/videoFrameGate.js \
         /data/carplay/app/build/engine/protocol/cpStack.js \
         /etc/systemd/system/linuxplay-daily.service
 echo "next:"

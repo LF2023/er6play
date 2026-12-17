@@ -157,15 +157,15 @@
 -            this.reply(Buffer.from([id, 1]));
 +            console.log('[np] refuse transfer id=' + id);
 +            this.reply(Buffer.from([id, 2]));
++            return;
++        }
++        if (ctrl === 128 || ctrl === 192) {
++            console.log('[np] refuse chunk id=' + id + ' len=' + data.length);
++            this.reply(Buffer.from([id, 2]));
              return;
          }
 -        if (ctrl === 128 || ctrl === 192)
 -            this.transfers.set(id, { parts: [], bytes: 0, generation: this.tags.get(id) ?? this.state.generation });
-+        if (ctrl === 128 || ctrl === 192) {
-+            console.log('[np] refuse chunk id=' + id + ' len=' + data.length);
-+            this.reply(Buffer.from([id, 2]));
-+            return;
-+        }
          if (![0, 64, 128, 192].includes(ctrl))
              return;
          const t = this.transfers.get(id);
@@ -277,6 +277,15 @@
  let server, bonjour, accessory, bluetooth, active, guard;
  const sessions = new Set();
  let stopRequested = false, hadVideo = false, receivedFrames = 0, currentFps = 60, settings, ticker, videoDeadline, controlConnections = 0;
+@@ -69,7 +69,7 @@
+     diagnostic('网络参数选定', { family: nic.family, alternateFamily: nic.alternateFamily || 'none', ipv6ScopeValid: !!nic.scope, channel: cfg.channel, accessPointProvided: !!cfg.accessPointMac });
+     const bt = await nativeList();
+     diagnostic('蓝牙枚举完成', { pairedDevices: bt.devices.length, selectedPresent: bt.devices.some((d) => d.address === cfg.targetBluetooth) });
+-    videoGate = new videoFrameGate_1.VideoFrameGate({ send: frame => send({ type: 'video-frame', ...frame }), pause: paused => (active || videoOwner)?.setMainVideoBackpressure(paused), requestKey: () => (active || videoOwner)?.forceMainKeyframe() });
++    videoGate = new videoFrameGate_1.VideoFrameGate({ send: frame => send({ type: 'video-frame', ...frame }), pause: paused => (active || videoOwner)?.setMainVideoBackpressure(paused), requestKey: () => (active || videoOwner)?.forceMainKeyframe(), reconfigure: (data, generation) => send({ type: 'video-config', data, generation, width: cfg.width, height: cfg.height }) });
+     if (stopRequested)
+         return;
+     if (!bt.devices.some((d) => d.address === cfg.targetBluetooth))
 @@ -174,7 +174,7 @@
          status('TCP17000接收端口不可用，请检查端口占用');
          shutdown();
@@ -295,3 +304,23 @@
          if (msg.command === 'seek' && playing && Number.isFinite(msg.ms) && playing.seek(msg.ms))
              accessory?.seek(Math.round(playing.state.positionMs));
          if (msg.command === 'audio') {
+--- a/build/engine/videoFrameGate.js
++++ b/build/engine/videoFrameGate.js
+@@ -35,6 +35,7 @@
+         this.stallMs = options.stallMs || 2000;
+     }
+     configure(description) {
++        this.description = description;
+         this.generation++;
+         this.pending.clear();
+         this.pendingBytes = 0;
+@@ -112,6 +113,9 @@
+         this.waitingKeyframe = true;
+         this.resetReason = reason;
+         this.recoveries++;
++        // 代次递增后宿主还停在旧代次会拒收新帧: 把当前 config 按新代次重发, 让宿主同步代次。
++        if (this.description && this.options.reconfigure)
++            this.options.reconfigure(this.description, this.generation);
+         this.request();
+         this.setPaused(false);
+     }

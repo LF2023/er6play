@@ -185,6 +185,18 @@ test('new video config drops and acknowledges old-generation queued frames', () 
   assert.equal(svc.run('vq.length'), 0);
 });
 
+test('engine recover generation bump without new config is adopted on frame', () => {
+  const svc = setup();
+  svc.forward({ type: 'video-config', data: configuration, generation: 1 });
+  for (const timer of svc.timers.filter(t => t.ms === 400)) timer.fn();
+  const before = svc.video()[0].writes.length;
+  // engine recover: generation 1 -> 2, no video-config re-sent
+  svc.forward({ type: 'video-frame', frameId: 301, generation: 2, data: payload });
+  assert.equal(svc.video()[0].writes.length, before + 1);
+  assert.equal(svc.run('videoGen'), 2);
+  assert.ok(svc.messages.some(m => m.command === 'video-ack' && m.frameId === 301));
+});
+
 test('a second audio config alone does not steal the active stream', () => {
   const svc = setup();
   svc.forward({ type: 'audio-config', id: 1, opts: media });

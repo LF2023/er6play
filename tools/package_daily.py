@@ -33,12 +33,12 @@ def main():
             expected, name = record.split("  ", 1)
             if hashlib.sha256((work / name).read_bytes()).hexdigest() != expected:
                 raise ValueError(f"engine differs from the pinned build: {name}")
-        for name in ("media.js", "run.js", "protocol/cpStack.js"):
+        for name in ("media.js", "run.js", "videoFrameGate.js", "protocol/cpStack.js"):
             sources["engine/" + Path(name).name] = engine / name
         # Stable metadata: two rebuilds with the same toolchain are comparable.
         with zipfile.ZipFile(output, "x") as archive:
             for name, source in sorted(sources.items()):
-                entry = zipfile.ZipInfo(name, (2026, 12, 17, 2, 46, 0))
+                entry = zipfile.ZipInfo(name, (2026, 12, 17, 10, 40, 0))
                 entry.create_system = 3
                 executable = name.endswith((".sh", ".pl")) or name == "opus_helper"
                 entry.external_attr = (0o100755 if executable else 0o100644) << 16

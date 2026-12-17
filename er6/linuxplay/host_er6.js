@@ -263,10 +263,17 @@ function onFrame(data, frameId, generation) {
   if (shuttingDown) { dropped++; ackVideo({ frameId, generation }); return; }
   if (viewMode !== 'carplay') { dropped++; ackVideo({ frameId, generation }); return; }  // 原厂界面模式: 不排队不写解码器
   if (!configured || (Number.isInteger(generation) && generation !== videoGen)) {
-    // 未配置或代次不符时仍回复 ACK，避免堵住引擎。
-    dropped++;
-    ackVideo({ frameId, generation });
-    return;
+    if (configured && Number.isInteger(generation) && generation > videoGen) {
+      // 引擎 videoGate.recover() 提升了代次但可能没重发 config(同一路视频流, SPS/PPS 不变):
+      // 直接采纳更大代次, 否则新帧会全部被当作过期帧丢弃、画面冻结。
+      console.log('[cfg] adopt frame generation ' + generation + ' (was ' + videoGen + ')');
+      videoGen = generation;
+    } else {
+      // 未配置或代次不符时仍回复 ACK，避免堵住引擎。
+      dropped++;
+      ackVideo({ frameId, generation });
+      return;
+    }
   }
   const b = toBuf(data);
   if (!b.length) { dropped++; ackVideo({ frameId, generation }); return; }
