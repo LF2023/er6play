@@ -1,0 +1,8 @@
+# This repository publishes the project write-up only.
+# Local source snapshots, releases, diagnostics and research archives stay local.
+/*
+!/.gitignore
+!/README.md
+!/docs/
+/docs/*
+!/docs/开发记录.md
