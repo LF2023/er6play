@@ -11,6 +11,7 @@
 !/docs/同步上游.md
 !/docs/发布与恢复.md
 !/docs/项目资料索引.md
+!/docs/踩坑总表.md
 !/checksums/
 !/er6/
 !/patches/
@@ -18,6 +19,7 @@
 /releases/*
 !/releases/ER6-Daily-20261217-final.zip
 !/releases/ER6-rollback-20261217-015523.zip
+!/root-tools/
 !/tests/
 !/tools/
 !/upstream/
@@ -38,3 +40,6 @@ target.conf
 *.pcap*
 __pycache__/
 node_modules/
+
+# The reference copy of the ESP32 firmware keeps its compiled artifacts for archival check.
+!/root-tools/esp32s3/mg6-inject/firmware/
