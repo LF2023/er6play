@@ -16,7 +16,7 @@ def main():
     output = parser.parse_args().output.resolve()
     sources = {name: ROOT / "er6/linuxplay" / name for name in (
         "host_er6.js", "hotspot-full-er6.sh", "daily-er6.js",
-        "linux-platform-er6.pl", "am-keysync.sh", "opus_helper",
+        "linux-platform-er6.pl", "am-keysync.sh", "opus_helper", "aec_helper",
     )}
     sources["linuxplay-daily.service"] = ROOT / "er6/systemd/linuxplay-daily.service"
     sources["install-daily-er6.sh"] = ROOT / "er6/packaging/install-daily-er6.sh"
@@ -38,9 +38,9 @@ def main():
         # Stable metadata: two rebuilds with the same toolchain are comparable.
         with zipfile.ZipFile(output, "x") as archive:
             for name, source in sorted(sources.items()):
-                entry = zipfile.ZipInfo(name, (2026, 12, 17, 10, 40, 0))
+                entry = zipfile.ZipInfo(name, (2026, 12, 19, 21, 0, 0))
                 entry.create_system = 3
-                executable = name.endswith((".sh", ".pl")) or name == "opus_helper"
+                executable = name.endswith((".sh", ".pl")) or name in ("opus_helper", "aec_helper")
                 entry.external_attr = (0o100755 if executable else 0o100644) << 16
                 archive.writestr(entry, source.read_bytes(), zipfile.ZIP_DEFLATED)
 

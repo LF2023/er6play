@@ -39,6 +39,8 @@ function setup(args = [], env = {}) {
   const fakeFs = {
     mkdirSync() {}, openSync() { throw Error('no device'); },
     readFileSync(name) { if (name.startsWith('/proc/')) return '100 (mock) S 1'; throw Error('No mock file'); },
+    // 车机上 aec_helper 二进制已安装; 是否启用由 ER6_AEC 决定
+    existsSync(name) { return name === '/data/linuxplay/aec_helper'; },
   };
   const run = (code) => vm.runInContext(code, ctx, { timeout: 1000 });
   const ctx = vm.createContext({
@@ -65,6 +67,8 @@ function setup(args = [], env = {}) {
     opus: () => processes.filter(p => Array.isArray(p.options) && p.options.some(o => String(o).includes('aplay'))),
     parec: () => processes.filter(p => p.name === 'parecord'),
     enc: () => processes.filter(p => p.name === '/data/linuxplay/opus_helper'),
+    aec: () => processes.filter(p => p.name === '/data/linuxplay/aec_helper'),
+    play: () => processes.filter(p => p.name === 'aplay'),
   };
 }
 
@@ -237,3 +241,59 @@ test('phone key (169): Hook Switch when idle, Drop while call active', () => {
   const tel = svc.messages.filter(m => m.command === 'telephony').map(m => m.index);
   assert.deepEqual(tel, [1, 3, 1]);
 });
+
+// ---- AEC (echo cancellation) path: ER6_AEC=1 with aec_helper present ----
+test('aec mode spawns helper+aplay and frames tele downlink with type=1 header', () => {
+  const svc = setup([], { ER6_AEC: '1' });
+  svc.forward({ type: 'audio-config', id: 40, opts: tele });
+  svc.forward({ type: 'audio', id: 40, data: Buffer.from([0x11, 0x22, 0x33]) });
+  const aec = svc.aec()[0];
+  assert.ok(aec, 'aec_helper must be spawned when ER6_AEC=1');
+  assert.deepEqual([...aec.options], ['300', '0', '150']);   // filter_ms, far_delay, play_gain
+  assert.ok(svc.play().length, 'aplay for downlink playback must be spawned');
+  const first = aec.writes[0];
+  assert.equal(first[0], 1);                                 // type=1 (call downlink)
+  assert.equal(first.readUInt32BE(1), 3);                    // payload length
+  assert.deepEqual([...first.subarray(5)], [0x11, 0x22, 0x33]);
+});
+
+test('aec mode marks navigation (type 101) downlink frame with type=3, no gain applied by helper', () => {
+  const svc = setup([], { ER6_AEC: '1' });
+  svc.forward({ type: 'audio-config', id: 41, opts: nav });
+  svc.forward({ type: 'audio', id: 41, data: Buffer.from([0xab, 0xcd]) });
+  const aec = svc.aec()[0];
+  assert.equal(aec.writes[0][0], 3);                         // type=3 (nav, helper leaves it unity)
+});
+
+test('aec mode feeds mic as type=2 frames and encoder consumes the residual type=2 frame', () => {
+  const svc = setup([], { ER6_AEC: '1' });
+  svc.forward({ type: 'audio-config', id: 42, opts: tele });
+  svc.forward({ type: 'audio', id: 42, data: Buffer.from([9]) });   // start helper (opusProc)
+  svc.forward({ type: 'mic-open', id: 43, opts: micOpts });
+  const aec = svc.aec()[0], enc = svc.enc()[0];
+  // 20ms of 4ch 48k (960 frames × 8B) -> 960 mono samples = 1920B -> one AEC_FRAME_BYTES type=2 write
+  const pcm = Buffer.alloc(960 * 8, 0);
+  for (let i = 0; i < 960; i++) pcm.writeInt16LE(1000, i * 8);
+  svc.parec()[0].stdout.emit('data', pcm);
+  const micFrame = aec.writes.find(w => w[0] === 2);
+  assert.ok(micFrame, 'mic must be sent to helper as a type=2 frame');
+  assert.equal(micFrame.readUInt32BE(1), 1920);
+  // helper returns a residual type=2 frame (960 samples) -> HPF/rate -> AGC -> encoder
+  const residual = Buffer.alloc(1920, 0);
+  for (let i = 0; i < 960; i++) residual.writeInt16LE(500, i * 2);
+  aec.stdout.emit('data', Buffer.concat([Buffer.from([2]), (() => { const l = Buffer.alloc(4); l.writeUInt32BE(1920, 0); return l; })(), residual]));
+  assert.equal(enc.writes.length, 1);
+  assert.equal(enc.writes[0].length, 1920);
+});
+
+test('aec mode close kills helper and aplay alongside mic/opus children', () => {
+  const svc = setup([], { ER6_AEC: '1' });
+  svc.forward({ type: 'audio-config', id: 44, opts: tele });
+  svc.forward({ type: 'audio', id: 44, data: Buffer.from([1]) });
+  svc.forward({ type: 'mic-open', id: 45, opts: micOpts });
+  const aec = svc.aec()[0], play = svc.play()[0];
+  svc.forward({ type: 'audio-close', id: 44 });
+  assert.equal(aec.killed, true);
+  assert.equal(play.killed, true);
+});
+

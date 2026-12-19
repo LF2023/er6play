@@ -24,6 +24,7 @@ BK="/data/linuxplay/backup-daily-$STAMP"
 mkdir -p "$BK"
 for f in /data/linuxplay/host_er6.js /data/linuxplay/hotspot-full-er6.sh /data/linuxplay/daily-er6.js \
          /data/linuxplay/am-keysync.sh /data/linuxplay/opus_helper /data/linuxplay/linux-platform-er6.pl \
+         /data/linuxplay/aec_helper \
          /data/carplay/app/build/engine/media.js /data/carplay/app/build/engine/run.js \
          /data/carplay/app/build/engine/videoFrameGate.js \
          /data/carplay/app/build/engine/protocol/cpStack.js \
@@ -47,6 +48,11 @@ cp "$SRC/opus_helper" /data/linuxplay/opus_helper
 chmod 755 /data/linuxplay/opus_helper
 cp "$SRC/linux-platform-er6.pl" /data/linuxplay/linux-platform-er6.pl
 chmod 755 /data/linuxplay/linux-platform-er6.pl
+# 通话回声消除助手(可选): 包里没有就不装, 宿主检测不到文件时自动走旧路径
+if [ -f "$SRC/aec_helper" ]; then
+  cp "$SRC/aec_helper" /data/linuxplay/aec_helper
+  chmod 755 /data/linuxplay/aec_helper
+fi
 chmod 644 /data/linuxplay/daily-er6.js /data/linuxplay/host_er6.js
 
 # 引擎补丁: media.js (micPacket RTP offset 修复 + 诊断日志); run.js (telephony IPC + video reconfigure);
@@ -66,10 +72,11 @@ echo "installed. backup=$BK"
 echo "verify:"
 md5sum /data/linuxplay/daily-er6.js /data/linuxplay/host_er6.js /data/linuxplay/hotspot-full-er6.sh \
         /data/linuxplay/am-keysync.sh /data/linuxplay/opus_helper /data/linuxplay/linux-platform-er6.pl \
+        /data/linuxplay/aec_helper \
         /data/carplay/app/build/engine/media.js /data/carplay/app/build/engine/run.js \
         /data/carplay/app/build/engine/videoFrameGate.js \
         /data/carplay/app/build/engine/protocol/cpStack.js \
-        /etc/systemd/system/linuxplay-daily.service
+        /etc/systemd/system/linuxplay-daily.service 2>/dev/null
 echo "next:"
 echo "  systemctl start linuxplay-daily.service    # 本次启动"
 echo "  systemctl enable linuxplay-daily.service   # 下次开机自启"

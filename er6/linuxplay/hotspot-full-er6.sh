@@ -306,6 +306,8 @@ kill -0 "$sdp" || { echo "sdpd died"; exit 1; }
 mark "agent+sdpd launched"
 ER6_WIFI_PASSWORD="$AP_PASS" ER6_WIRELESS_MODE=hotspot ER6_NET_IF="$AP_IF" ER6_CHANNEL="$AP_CH" \
   ER6_FIRST_FRAME_WAIT="${ER6_FIRST_FRAME_WAIT:-600}" \
+  ER6_AEC="${ER6_AEC:-1}" \
+  ER6_FPS="${ER6_FPS:-60}" \
   /data/carplay/node.sh /data/linuxplay/host_er6.js "$MAC" "$AP_SSID" '' "$session_seconds" "$WIDTH" "$HEIGHT" </dev/null >/tmp/eng.log 2>&1 &
 host=$!
 echo "CarPlay host pid=$host mode=hotspot if=$AP_IF ssid=$AP_SSID size=${WIDTH}x${HEIGHT}"

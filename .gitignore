@@ -24,6 +24,7 @@
 /releases/*
 !/releases/ER6-Daily-20261217-final.zip
 !/releases/ER6-Daily-20261217-1040.zip
+!/releases/ER6-Daily-20261219-2100.zip
 !/releases/ER6-rollback-20261217-015523.zip
 !/root-tools/
 !/tests/

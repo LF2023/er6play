@@ -19,6 +19,11 @@ const HEIGHT = parseInt(process.argv[7] || '1280', 10);
 const WIRELESS_MODE = process.env.ER6_WIRELESS_MODE || 'lan';
 const NET_IF = process.env.ER6_NET_IF || 'wlan0';
 const CHANNEL = parseInt(process.env.ER6_CHANNEL || '6', 10);   // 热点实际信道(5GHz=149)
+// 请求给 iPhone 的帧率上限 (30/60/90/120)。60 需要手机和 Wi-Fi 余量支持; 默认 30。
+const FPS = (function () {
+  const v = parseInt(process.env.ER6_FPS || '30', 10);
+  return [30, 60, 90, 120].indexOf(v) >= 0 ? v : 30;
+})();
 if (!MAC) { console.log('[host] 需要 iPhone MAC 参数'); process.exit(1); }
 
 process.env.WINPLAY_DATA = DATA;
@@ -516,9 +521,23 @@ function onAudio(id, data) {
 // 经 aplay 直写 ALSA default(card0 HERO-IIS0, 与音乐同一物理出声通道)。
 const OPUS_HELPER = '/data/linuxplay/opus_helper';
 const OPUS_DEC_CMD = OPUS_HELPER + ' decode | aplay -q -D default -f S16_LE -r 48000 -c 1 -t raw -';
+// 通话回声消除: ER6_AEC=1 且 /data/linuxplay/aec_helper 存在时启用 (aec_helper 内部做
+// Speex AEC: 下行 Opus 解码为 far-end, 麦克风 48k 单声道作 near-end -> 残留 PCM)。
+const AEC_HELPER = '/data/linuxplay/aec_helper';
+const AEC_FILTER_MS = String(parseInt(process.env.ER6_AEC_FILTER_MS || '300', 10) || 300);
+const AEC_FAR_DELAY = String(parseInt(process.env.ER6_AEC_FAR_DELAY || '0', 10) || 0);
+const AEC_PLAY_GAIN = String(parseInt(process.env.ER6_AEC_PLAY_GAIN || '150', 10) || 150);
+const AEC_PLAY_CMD = ['-q', '-D', 'default', '-f', 'S16_LE', '-r', '48000', '-c', '1', '-t', 'raw', '-'];
+let AEC_ACTIVE = false;
+try { AEC_ACTIVE = process.env.ER6_AEC === '1' && fs.existsSync(AEC_HELPER); } catch (e) {}
+const AEC_RATE = 48000;
+const AEC_FRAME_BYTES = AEC_RATE * 20 / 1000 * 2;   // 20ms 48k mono s16le = 1920B
 const opusStreams = new Map();   // id -> {supported, payloadType, active, packets, lastPacketAt, activatedAt}
 let activeOpusId = null;
 let opusProc = null, opusPaused = false, opusPausedAt = 0, opusGen = 0;
+let aecPlayProc = null;      // AEC 模式下的 aplay (播放 aec_helper 解码出的下行 PCM)
+let aecOutBuf = Buffer.alloc(0);   // aec_helper stdout 帧解析缓冲
+let aecMicSt = null;         // 当前走 AEC 的 mic 状态 (最近一个 mic-open 且 AEC 在用时)
 let opusStartedOnce = false, opusRestarts = 0, opusRestartAt = 0, opusGaveUp = false;
 let opusRecv = 0, opusFed = 0, opusDropBP = 0, opusDropNS = 0;
 const OPUS_RESTART_MAX = 8, OPUS_RESTART_BACKOFF_MS = 600, OPUS_DRAIN_MAX_MS = 5000;
@@ -566,6 +585,40 @@ function killOpusProc(proc) {
   }
   try { proc.kill('SIGKILL'); } catch (e) {}
 }
+// ---- aec_helper stdout 帧解析: [type:1B][len:4B BE][payload] ----
+function aecHandleOut() {
+  while (aecOutBuf.length >= 5) {
+    const type = aecOutBuf[0];
+    const len = aecOutBuf.readUInt32BE(1);
+    if (len > 65535) { console.log('[aec] bad out len', len); aecOutBuf = Buffer.alloc(0); break; }
+    if (aecOutBuf.length < 5 + len) break;
+    const payload = aecOutBuf.subarray(5, 5 + len);
+    aecOutBuf = aecOutBuf.subarray(5 + len);
+    if (type === 1) {
+      // 下行播放 PCM -> aplay
+      if (aecPlayProc && aecPlayProc.stdin.writable) {
+        try { aecPlayProc.stdin.write(payload); } catch (e) {}
+      }
+    } else if (type === 2 && aecMicSt) {
+      feedEncPcm(aecMicSt, payload);
+    }
+  }
+}
+function startAecPlay() {
+  if (aecPlayProc) return;
+  aecPlayProc = spawn('aplay', AEC_PLAY_CMD, { env: opusEnv, detached: true, stdio: ['pipe', 'inherit', 'pipe'] });
+  aecPlayProc.on('error', e => console.log('[aec] aplay spawn error', e.message));
+  aecPlayProc.stderr.on('data', d => { const t = d.toString().trim(); if (t) console.log('[aec] aplay: ' + t.slice(0, 200)); });
+  aecPlayProc.stdin.on('error', e => console.log('[aec] aplay stdin', e.message));
+  aecPlayProc.on('exit', (c, s) => { console.log('[aec] aplay exit', c, s); if (aecPlayProc) { aecPlayProc = null; } });
+}
+function stopAecPlay() {
+  const p = aecPlayProc;
+  aecPlayProc = null;
+  if (!p) return;
+  if (p.pid) { try { process.kill(-p.pid, 'SIGKILL'); } catch (e) {} }
+  try { p.kill('SIGKILL'); } catch (e) {}
+}
 function stopOpus() {
   opusGen++;                  // 作废旧管道回调/重启定时器
   opusRestartAt = 0;
@@ -573,6 +626,7 @@ function stopOpus() {
   const proc = opusProc;
   opusProc = null;
   killOpusProc(proc);
+  stopAecPlay();
 }
 function startOpus() {
   if (shuttingDown) return;
@@ -590,14 +644,25 @@ function startOpus() {
   opusStartedOnce = true;
   const myGen = ++opusGen;
   opusPaused = false; opusPausedAt = 0;
-  // detached: 自成进程组, 回收时整组 kill 掉 decode/aplay
-  opusProc = spawn('/bin/sh', ['-c', OPUS_DEC_CMD], { env: opusEnv, detached: true, stdio: ['pipe', 'inherit', 'pipe'] });
+  if (AEC_ACTIVE) {
+    // AEC 模式: aec_helper 负责解码下行 + Speex 回声消除, stdout 帧流: 下行 PCM -> aplay, 残留 PCM -> mic 编码
+    aecPlayProc = null;
+    aecOutBuf = Buffer.alloc(0);
+    opusProc = spawn(AEC_HELPER, [AEC_FILTER_MS, AEC_FAR_DELAY, AEC_PLAY_GAIN], { env: opusEnv, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    opusProc.stdout.on('data', chunk => { aecOutBuf = Buffer.concat([aecOutBuf, chunk]); aecHandleOut(); });
+    startAecPlay();
+    console.log('[aec] helper started filter=' + AEC_FILTER_MS + 'ms far_delay=' + AEC_FAR_DELAY + 'f play_gain=' + AEC_PLAY_GAIN + '%');
+  } else {
+    // detached: 自成进程组, 回收时整组 kill 掉 decode/aplay
+    opusProc = spawn('/bin/sh', ['-c', OPUS_DEC_CMD], { env: opusEnv, detached: true, stdio: ['pipe', 'inherit', 'pipe'] });
+  }
   opusProc.on('error', e => console.log('[opus] spawn error', e.message));
   opusProc.on('exit', (c, s) => {
     console.log('[opus] exit', c, s);
     if (opusGen !== myGen) return;
     opusProc = null;
     opusPaused = false;
+    stopAecPlay();
     if (shuttingDown) return;
     if (activeOpusId !== null && !opusGaveUp) {
       opusRestartAt = Date.now() + OPUS_RESTART_BACKOFF_MS;
@@ -654,12 +719,22 @@ function onOpusPacket(id, data) {
   }
   const b = toBuf(data);
   if (!b.length || b.length > 65535) return;
-  const h = Buffer.alloc(4);
-  h.writeUInt32BE(b.length, 0);
   opusFed++;
   if (s.packets === 1) console.log('[opus] first pkt stream', id, b.length, b.subarray(0, 16).toString('hex'));
   let ok = true;
-  try { ok = opusProc.stdin.write(Buffer.concat([h, b])); } catch (e) { ok = false; }
+  try {
+    if (AEC_ACTIVE) {
+      // 帧类型: 1=通话(type 100, 应用 play_gain); 3=其他 opus 流(导航 type 101, 原样不放大)
+      const h = Buffer.alloc(5);
+      h[0] = s.payloadType === 100 ? 1 : 3;
+      h.writeUInt32BE(b.length, 1);
+      ok = opusProc.stdin.write(Buffer.concat([h, b]));
+    } else {
+      const h = Buffer.alloc(4);
+      h.writeUInt32BE(b.length, 0);
+      ok = opusProc.stdin.write(Buffer.concat([h, b]));
+    }
+  } catch (e) { ok = false; }
   if (!ok) { opusPaused = true; opusPausedAt = Date.now(); }
 }
 
@@ -719,6 +794,10 @@ function pcm48ToMono(buf, rate, st) {
   return { out, rest: buf.subarray(outFrames * unit) };
 }
 // 帧级 AGC: 返回缩放后的 s16le 帧(新 Buffer); 更新 st.gain/st.rawPeak/st.peak
+// AEC 模式下残余回声很小, 若仍按普通阈值(rms>30)+最大 40 倍增益, 会把残余回声/底噪放大
+// 回可听电平并把增益剧烈抖动(听感卡顿)。AEC 用更温和的策略: 只在像语音时(rms>阈值)调整,
+// 上限 12 倍; 安静帧把增益缓慢衰减到 1, 不放大残余。
+const AEC_AGC_MAX_GAIN = 12, AEC_AGC_TARGET_RMS = 3000, AEC_AGC_SPEECH_RMS = 150;
 function agcFrame(frame, st) {
   const n = frame.length >> 1;
   const out = Buffer.alloc(frame.length);
@@ -741,7 +820,19 @@ function agcFrame(frame, st) {
     sumSq += x * x;
   }
   const rms = Math.sqrt(sumSq / Math.max(1, n));
-  if (rms > 30) {   // 有语音: 朝目标电平调整
+  if (AEC_ACTIVE) {
+    if (rms > AEC_AGC_SPEECH_RMS) {
+      let desired = AEC_AGC_TARGET_RMS / rms;
+      if (desired < AGC_MIN_GAIN) desired = AGC_MIN_GAIN;
+      if (desired > AEC_AGC_MAX_GAIN) desired = AEC_AGC_MAX_GAIN;
+      st.gain += (desired - st.gain) * (desired < st.gain ? 0.25 : 0.05);
+    } else {
+      // 安静帧(纯残余回声/底噪): 增益缓慢回落到 1, 不放大
+      st.gain += (1 - st.gain) * 0.15;
+    }
+    if (st.gain < AGC_MIN_GAIN) st.gain = AGC_MIN_GAIN;
+    if (st.gain > AEC_AGC_MAX_GAIN) st.gain = AEC_AGC_MAX_GAIN;
+  } else if (rms > 30) {   // 有语音: 朝目标电平调整
     let desired = AGC_TARGET_RMS / rms;
     if (desired < AGC_MIN_GAIN) desired = AGC_MIN_GAIN;
     if (desired > AGC_MAX_GAIN) desired = AGC_MAX_GAIN;
@@ -770,12 +861,51 @@ function micClose(id) {
   if (!st) return;
   st.closed = true;
   mics.delete(id);
+  if (aecMicSt === st) aecMicSt = null;
   for (const p of [st.parec, st.enc]) {
     if (p && p.exitCode === null && p.signalCode === null) { try { p.kill('SIGKILL'); } catch (e) {} }
   }
   console.log('[mic] closed id=' + id + ' frames=' + st.frames + ' bytes=' + st.bytes + ' rawPeak=' + st.rawPeak + ' maxPeak=' + st.peak + ' gain=' + st.gain.toFixed(1));
 }
 function micCloseAll() { for (const id of [...mics.keys()]) micClose(id); }
+// AEC 残留 PCM (48k 单声道) -> 目标采样率(24k/16k) + HPF, 返回 Mono PCM
+function mono48ToRate(pcm48, rate, st) {
+  const step = rate === 48000 ? 1 : rate === 24000 ? 2 : 3;
+  const outFrames = Math.floor(pcm48.length / 2 / step);
+  const out = Buffer.alloc(outFrames * 2);
+  let hx = st.hpfX, hy = st.hpfY;
+  for (let f = 0; f < outFrames; f++) {
+    let sum = 0;
+    for (let k = 0; k < step; k++) {
+      const x = pcm48.readInt16LE((f * step + k) * 2);
+      const y = MIC_HPF_A * (hy + x - hx);
+      hx = x; hy = y;
+      sum += y;
+    }
+    let v = Math.round(sum / step);
+    if (v > 32767) v = 32767; else if (v < -32768) v = -32768;
+    out.writeInt16LE(v, f * 2);
+  }
+  st.hpfX = hx; st.hpfY = hy;
+  return out;
+}
+// 把残留 PCM (48k mono, 任意块大小) 按目标 frameBytes 切帧 -> AGC -> 编码器
+function feedEncPcm(st, pcm48) {
+  if (st.closed || !st.enc || !st.enc.stdin.writable) return;
+  const conv = mono48ToRate(pcm48, st.rate, st);
+  let pcm = st.pcmRest.length ? Buffer.concat([st.pcmRest, conv]) : conv;
+  while (pcm.length >= st.frameBytes) {
+    const frameBuf = pcm.subarray(0, st.frameBytes);
+    pcm = pcm.subarray(st.frameBytes);
+    if (st.encPaused || st.encPending >= 8) continue;   // 编码队列积压: 丢帧保实时
+    st.encPending++;
+    const agcBuf = agcFrame(frameBuf, st);
+    let okw = true;
+    try { okw = st.enc.stdin.write(agcBuf); } catch (e) { okw = false; }
+    if (!okw) st.encPaused = true;
+  }
+  st.pcmRest = Buffer.from(pcm);
+}
 function micOpen(id, opts) {
   micClose(id);
   const o = opts || {};
@@ -791,10 +921,12 @@ function micOpen(id, opts) {
     id, gen: ++micSeq, opts: o, rate, frameMs, bitrate, frameSamples, frameBytes,
     parec: null, enc: null, closed: false, encPending: 0, encPaused: false,
     inRest: Buffer.alloc(0), pcmRest: Buffer.alloc(0), encOut: Buffer.alloc(0),
+    aecRest: Buffer.alloc(0),
     frames: 0, bytes: 0, peak: 0, rawPeak: 0, gain: 4, hpfX: 0, hpfY: 0,
   };
   mics.set(id, st);
-  console.log('[mic] open id=' + id + ' rate=' + rate + ' bitrate=' + bitrate + ' frameMs=' + frameMs + ' port=' + o.port);
+  if (AEC_ACTIVE) aecMicSt = st;
+  console.log('[mic] open id=' + id + ' rate=' + rate + ' bitrate=' + bitrate + ' frameMs=' + frameMs + ' port=' + o.port + (AEC_ACTIVE ? ' aec=1' : ''));
   discoverMicCid(cid => {
     if (st.closed || mics.get(id) !== st) return;
     const mEnv = Object.assign({}, PULSE_ENV, { PULSE_PROP: 'connection_id=' + cid + ' application.name=carplay-mic' });
@@ -814,13 +946,31 @@ function micOpen(id, opts) {
     parec.stderr.on('data', d => { const t = d.toString().trim(); if (t) console.log('[mic] parec: ' + t.slice(0, 200)); });
     parec.stdout.on('data', chunk => {
       if (st.closed || mics.get(id) !== st || !enc.stdin.writable) return;
-      // 输入重对齐到 4ch*step 整数倍
+      // 输入重对齐到 4ch 帧(8 字节)
       let buf = st.inRest.length ? Buffer.concat([st.inRest, chunk]) : chunk;
       const step = rate === 48000 ? 1 : rate === 24000 ? 2 : 3;
-      const unit = 8 * step;
+      const unit = AEC_ACTIVE ? 8 : 8 * step;
       const useLen = Math.floor(buf.length / unit) * unit;
       st.inRest = buf.subarray(useLen);
       if (!useLen) return;
+      if (AEC_ACTIVE) {
+        // AEC 模式: 4ch 48k 取主麦 ch0 成 48k 单声道(不做 HPF/AGC, 保持线性), 按 20ms 帧送 aec_helper
+        const frames = useLen / 8;
+        const mono = Buffer.alloc(frames * 2);
+        for (let f = 0; f < frames; f++) mono.writeInt16LE(buf.readInt16LE(f * 8), f * 2);
+        let all = st.aecRest.length ? Buffer.concat([st.aecRest, mono]) : mono;
+        while (all.length >= AEC_FRAME_BYTES) {
+          const fr = all.subarray(0, AEC_FRAME_BYTES);
+          all = all.subarray(AEC_FRAME_BYTES);
+          if (opusProc && opusProc.stdin.writable) {
+            const h = Buffer.alloc(5);
+            h[0] = 2; h.writeUInt32BE(fr.length, 1);
+            try { opusProc.stdin.write(Buffer.concat([h, fr])); } catch (e) {}
+          }
+        }
+        st.aecRest = Buffer.from(all);
+        return;
+      }
       const { out } = pcm48ToMono(buf.subarray(0, useLen), rate, st);
       let pcm = st.pcmRest.length ? Buffer.concat([st.pcmRest, out]) : out;
       while (pcm.length >= frameBytes) {
@@ -1225,7 +1375,7 @@ child.on('exit', (c, s) => {
 child.send({
   command: 'start',
   settings: {
-    fps: 30, width: WIDTH, height: HEIGHT,
+    fps: FPS, width: WIDTH, height: HEIGHT,
     wirelessMode: WIRELESS_MODE, networkInterface: NET_IF,
     targetBluetooth: MAC,
     ssid: SSID, password: PASSWORD, channel: CHANNEL,
