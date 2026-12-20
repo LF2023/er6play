@@ -295,12 +295,16 @@
      if (stopRequested)
          return;
      status('网络接收端已就绪', 'TCP17000；IPv4/IPv6双栈监听；接入点标识：' + (cfg.wirelessMode === 'lan' && cfg.accessPointMac ? '已提供' : '使用接口标识'));
-@@ -314,6 +314,8 @@
+@@ -314,6 +314,12 @@
          }
          if (msg.command === 'media' && Number.isInteger(msg.index) && msg.index >= 1 && msg.index <= 5)
              active?.sendMedia(msg.index);
 +        if (msg.command === 'telephony' && Number.isInteger(msg.index) && msg.index >= 1 && msg.index <= 4)
 +            active?.sendTelephony(msg.index);
++        if (msg.command === 'home') {
++            console.log('[run] home key -> knob AC Home');
++            active?.sendKnob({ home: true });
++        }
          if (msg.command === 'seek' && playing && Number.isFinite(msg.ms) && playing.seek(msg.ms))
              accessory?.seek(Math.round(playing.state.positionMs));
          if (msg.command === 'audio') {
