@@ -1,6 +1,6 @@
 # ER6 HiCar（HelloCar）
 
-2020 款荣威/飞凡 ER6 上另一条独立的手机互联路线：用 [HelloCar](https://github.com/Aki894/HelloCar) 在车机上跑一个独立的 Linux 无线 HiCar 接收端（面向华为 HarmonyOS 手机）。与 [LinuxPlay](https://github.com/Roylyl/LinuxPlay)（无线 CarPlay）路线互斥——两者都要停原厂蓝牙、占用车机热点和屏幕，不能同时运行。
+2020 款荣威/飞凡 ER6 上另一条独立的手机互联路线：用 [HelloCar](https://github.com/Aki894/HelloCar) 在车机上跑一个独立的 Linux 无线 HiCar 接收端（面向华为 HarmonyOS 手机）。与 [LinuxPlay](https://github.com/Roylyl/LinuxPlay)（适配苹果手机 iPhone 的无线 CarPlay）路线互斥——两者都要停原厂蓝牙、占用车机热点和屏幕，不能同时运行。
 
 适配对象：2020 款荣威 ER6 620 智享版（车机 V3.1.0 / 770883P，Linux 4.4.84 armv7，无内核 `rfcomm.ko`；手机为华为 Mate 30 Pro 5G，HarmonyOS 4.2.0，HiCar 14.2.0.400）。取 root 与 4445 root shell 沿用本仓库 [root-tools](../root-tools/README.md) 的固化方案。
 
